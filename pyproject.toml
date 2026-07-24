@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sinaplot"
+version = "0.1.0"
+description = "SinaPlot for pandas and Matplotlib, with sample-size-scaled violins"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+  { name = "okumuralab" },
+]
+keywords = [
+  "data visualization",
+  "matplotlib",
+  "pandas",
+  "sinaplot",
+  "statistics",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering :: Visualization",
+]
+dependencies = [
+  "matplotlib>=3.6",
+  "numpy>=1.23",
+  "pandas>=1.5",
+  "scipy>=1.9",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+dev = [
+  "build>=1.2",
+  "pytest>=8",
+  "ruff>=0.9",
+  "twine>=5",
+]
+
+[project.urls]
+Homepage = "https://github.com/okumuralab/sinaplot"
+Documentation = "https://github.com/okumuralab/sinaplot#readme"
+Issues = "https://github.com/okumuralab/sinaplot/issues"
+Source = "https://github.com/okumuralab/sinaplot"
+
+[tool.setuptools]
+py-modules = ["sinaplot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
