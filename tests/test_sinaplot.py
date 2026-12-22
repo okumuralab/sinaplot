@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import Mock, patch
 
 import matplotlib
 
@@ -8,6 +9,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.collections import PathCollection, PolyCollection
+from matplotlib.colors import to_rgba
+from scipy.stats import gaussian_kde
 
 from sinaplot import sinaplot
 
@@ -31,6 +34,200 @@ class SinaPlotTests(unittest.TestCase):
         self.assertEqual([tick.get_text() for tick in ax.get_xticklabels()], ["b", "a"])
         self.assertEqual(ax.get_xlabel(), "group")
         self.assertEqual(ax.get_ylabel(), "value")
+
+    def test_swapping_columns_transposes_points_and_violins(self):
+        data = pd.DataFrame({"group": ["a"] * 5 + ["b"] * 3, "value": [1, 2, 2, 3, 5, 3, 4, 6]})
+        for method in ("random", "even"):
+            with self.subTest(method=method):
+                # Swap the display dimensions too: even jitter uses pixel distances.
+                vertical = plt.figure(figsize=(6, 3)).add_axes([0.1, 0.1, 0.8, 0.8])
+                horizontal = plt.figure(figsize=(3, 6)).add_axes([0.1, 0.1, 0.8, 0.8])
+                options = dict(data=data, order=["b", "a"], jitter_method=method, random_seed=4)
+                sinaplot("group", "value", ax=vertical, **options)
+                sinaplot("value", "group", ax=horizontal, **options)
+
+                self.assertEqual(horizontal.get_xlabel(), "value")
+                self.assertEqual(horizontal.get_ylabel(), "group")
+                self.assertEqual([t.get_text() for t in horizontal.get_yticklabels()], ["b", "a"])
+                self.assertEqual(horizontal.get_ylim(), (1.5, -0.5))
+                self.assertEqual(horizontal.get_xlim(), vertical.get_ylim())
+                self.assertEqual(len(horizontal.collections), 4)
+                for v, h in zip(vertical.collections, horizontal.collections, strict=True):
+                    if isinstance(v, PathCollection):
+                        np.testing.assert_allclose(h.get_offsets(), v.get_offsets()[:, ::-1])
+                    else:
+                        np.testing.assert_allclose(
+                            h.get_paths()[0].vertices, v.get_paths()[0].vertices[:, ::-1]
+                        )
+
+    def test_horizontal_constant_groups_and_fixed_limits(self):
+        data = pd.DataFrame(
+            {
+                "group": pd.Categorical([1, 1, 2, 2, None], categories=[2, 1], ordered=True),
+                "value": [2.0, 2.0, 5.0, np.inf, 4.0],
+            }
+        )
+        _, ax = plt.subplots()
+        ax.set_xlim(0, 10)
+        sinaplot("value", "group", data, ax=ax)
+        self.assertEqual(ax.get_xlim(), (0, 10))
+        self.assertEqual([t.get_text() for t in ax.get_yticklabels()], ["2", "1"])
+        np.testing.assert_allclose(ax.collections[0].get_segments()[0], [[5, -0.2], [5, 0.2]])
+        np.testing.assert_allclose(ax.collections[2].get_segments()[0], [[2, 0.6], [2, 1.4]])
+
+    def test_two_numeric_columns_keep_vertical_orientation(self):
+        data = pd.DataFrame({"group": [2, 1, 2], "value": [1, 2, 3]})
+        ax = sinaplot("group", "value", data, violin=False)
+        self.assertEqual([t.get_text() for t in ax.get_xticklabels()], ["2", "1"])
+        np.testing.assert_array_equal(ax.collections[0].get_offsets()[:, 1], [1, 3])
+
+    def test_explicit_orient_with_numeric_labels(self):
+        data = pd.DataFrame({"group": [2, 1, 2], "value": [1, 2, 3]})
+        for orient in ("v", "x", "h", "y"):
+            with self.subTest(orient=orient):
+                horizontal = orient in ("h", "y")
+                x, y = ("value", "group") if horizontal else ("group", "value")
+                _, ax = plt.subplots()
+                sinaplot(x, y, data, orient=orient, violin=False, ax=ax)
+                ticks = ax.get_yticklabels() if horizontal else ax.get_xticklabels()
+                self.assertEqual([t.get_text() for t in ticks], ["2", "1"])
+                values = ax.collections[0].get_offsets()[:, 0 if horizontal else 1]
+                np.testing.assert_array_equal(values, [1, 3])
+
+    def test_point_style_and_legacy_arguments(self):
+        data = pd.DataFrame({"group": "a", "value": [1, 1, 2, 3, 5]})
+        _, old = plt.subplots()
+        _, new = plt.subplots()
+        # All arguments from the original signature remain positional.
+        sinaplot(
+            "group",
+            "value",
+            data,
+            True,
+            0.8,
+            None,
+            False,
+            old,
+            42,
+            "even",
+            16,
+            None,
+            "blue",
+            None,
+            None,
+            {"alpha": 0.7, "edgecolor": "red", "linewidth": 0.4},
+        )
+        sinaplot(
+            "group",
+            "value",
+            data,
+            ax=new,
+            random_seed=42,
+            jitter_method="even",
+            color="blue",
+            size=4,
+            alpha=0.7,
+            edgecolor="red",
+            linewidth=0.4,
+        )
+        for ax in (old, new):
+            violin, points = ax.collections
+            self.assertEqual(violin.get_alpha(), 0.3)
+            np.testing.assert_array_equal(points.get_sizes(), [16])
+            np.testing.assert_allclose(points.get_facecolors(), [to_rgba("blue", 0.7)])
+            np.testing.assert_allclose(points.get_edgecolors(), [to_rgba("red", 0.7)])
+            np.testing.assert_allclose(points.get_linewidths(), [0.4])
+        np.testing.assert_array_equal(
+            old.collections[-1].get_offsets(), new.collections[-1].get_offsets()
+        )
+
+    def test_scatter_kws_override_point_options(self):
+        data = pd.DataFrame({"group": ["a"], "value": [1]})
+        ax = sinaplot(
+            "group",
+            "value",
+            data,
+            size=4,
+            alpha=0.7,
+            edgecolor="red",
+            linewidth=1,
+            scatter_kws={"s": 36, "alpha": 0.5, "edgecolors": "black", "linewidths": 0},
+        )
+        points = ax.collections[-1]
+        np.testing.assert_array_equal(points.get_sizes(), [36])
+        self.assertEqual(points.get_alpha(), 0.5)
+        np.testing.assert_allclose(points.get_edgecolors(), [to_rgba("black", 0.5)])
+        np.testing.assert_array_equal(points.get_linewidths(), [0])
+
+    def test_bw_adjust_multiplies_selected_bandwidth(self):
+        data = pd.DataFrame({"group": "a", "value": [1, 1, 2, 3, 5]})
+        factor = gaussian_kde(data["value"], bw_method="silverman").factor
+        _, first = plt.subplots()
+        _, second = plt.subplots()
+        sinaplot("group", "value", data, ax=first, bw_method="silverman", bw_adjust=0.5)
+        sinaplot("group", "value", data, ax=second, bw_method=factor * 0.5)
+        np.testing.assert_allclose(
+            first.collections[0].get_paths()[0].vertices,
+            second.collections[0].get_paths()[0].vertices,
+        )
+
+    def test_hue_colors_do_not_split_density_or_jitter(self):
+        data = pd.DataFrame(
+            {
+                "group": ["a", "b", "a", "b", "a", "b", "c"],
+                "value": [1, 2, 2, 3, 1, 4, 5],
+                "kind": ["M", "F", "F", "M", None, "M", "unused"],
+            },
+            index=[1, 1, 3, 5, 7, 7, 8],
+        )
+        options = dict(order=["b", "a"], random_seed=42, jitter_method="even")
+        _, plain = plt.subplots()
+        _, colored = plt.subplots()
+        sinaplot("value", "group", data.dropna(), ax=plain, **options)
+        palette = {"F": "orange", "M": "blue"}
+        sinaplot("value", "group", data, ax=colored, hue="kind", palette=palette, **options)
+        colored.figure.canvas.draw()
+        self.assertEqual(len(colored.collections), 4)
+        for i, levels in enumerate(["FMM", "MF"]):
+            violin, points = colored.collections[2 * i : 2 * i + 2]
+            np.testing.assert_array_equal(
+                violin.get_paths()[0].vertices, plain.collections[2 * i].get_paths()[0].vertices
+            )
+            np.testing.assert_array_equal(
+                points.get_offsets(), plain.collections[2 * i + 1].get_offsets()
+            )
+            expected = [to_rgba(palette[level]) for level in levels]
+            np.testing.assert_allclose(points.get_facecolors(), expected)
+        legend = colored.get_legend()
+        self.assertEqual(legend.get_title().get_text(), "kind")
+        self.assertEqual([text.get_text() for text in legend.get_texts()], ["M", "F"])
+        markers = legend.findobj(PathCollection)
+        self.assertEqual(len(markers), 2)
+        for marker, level in zip(markers, ["M", "F"], strict=True):
+            np.testing.assert_allclose(marker.get_facecolors(), [to_rgba(palette[level])])
+            np.testing.assert_allclose(marker.get_transform().transform((0, 0)), [0, 0])
+
+    def test_named_palette_and_ordered_hue(self):
+        data = pd.DataFrame(
+            {
+                "group": "a",
+                "value": [1, 2, 3],
+                "kind": pd.Categorical(["b", "a", "b"], categories=["a", "b"], ordered=True),
+            }
+        )
+        ax = sinaplot("group", "value", data, hue="kind", palette="Set1")
+        expected = plt.get_cmap("Set1")([1, 0, 1])
+        np.testing.assert_allclose(ax.collections[-1].get_facecolors(), expected)
+        self.assertEqual([t.get_text() for t in ax.get_legend().get_texts()], ["a", "b"])
+
+    def test_palette_without_hue_colors_each_category(self):
+        data = pd.DataFrame({"group": ["a", "a", "b", "b"], "value": [1, 2, 3, 4]})
+        ax = sinaplot("group", "value", data, palette=["red", "green"])
+        for i, color in enumerate(["red", "green"]):
+            violin, points = ax.collections[2 * i : 2 * i + 2]
+            np.testing.assert_allclose(violin.get_facecolors(), [to_rgba(color, 0.3)])
+            np.testing.assert_allclose(points.get_facecolors(), [to_rgba(color)])
+        self.assertIsNone(ax.get_legend())
 
     def test_order_and_ordered_categorical(self):
         data = pd.DataFrame(
@@ -84,6 +281,42 @@ class SinaPlotTests(unittest.TestCase):
         areas = [polygon_area(item.get_paths()[0].vertices) for item in violins]
         self.assertAlmostEqual(areas[1] / areas[0], 2.0, places=5)
 
+    def test_one_kde_evaluation_covers_unsorted_and_tied_values(self):
+        values = np.array([3.0, 1.0, 1.0, -2.0, 0.5, 3.0])
+        data = pd.DataFrame({"group": "a", "value": values})
+        kde = gaussian_kde(values)
+        evaluate = Mock(wraps=kde)
+        with patch("sinaplot.gaussian_kde", return_value=evaluate):
+            ax = sinaplot("group", "value", data, random_seed=42)
+
+        evaluate.assert_called_once()
+        grid = evaluate.call_args.args[0]
+        np.testing.assert_array_equal(grid, np.unique(grid))
+        widths = 0.4 * kde(values) / kde(grid).max()
+        expected = np.random.default_rng(42).uniform(-widths, widths)
+        np.testing.assert_allclose(ax.collections[-1].get_offsets()[:, 0], expected)
+
+    def test_even_jitter_is_independent_of_dpi(self):
+        data = pd.DataFrame({"group": "a", "value": np.repeat([0, 1, 2, 3], 6)})
+        for x, y in (("group", "value"), ("value", "group")):
+            for size in (1, 36):
+                with self.subTest(x=x, size=size):
+                    offsets = []
+                    for dpi in (100, 200):
+                        _, ax = plt.subplots(figsize=(4, 3), dpi=dpi)
+                        sinaplot(
+                            x,
+                            y,
+                            data,
+                            ax=ax,
+                            jitter_method="even",
+                            random_seed=42,
+                            point_size=size,
+                            violin=False,
+                        )
+                        offsets.append(ax.collections[0].get_offsets())
+                    np.testing.assert_allclose(*offsets)
+
     def test_even_jitter_is_reproducible_and_stays_inside_envelope(self):
         values = np.linspace(-2, 2, 30)
         data = pd.DataFrame({"group": "a", "value": values})
@@ -134,6 +367,19 @@ class SinaPlotTests(unittest.TestCase):
             sinaplot("group", "value", data, jitter_method="center")
         with self.assertRaises(KeyError):
             sinaplot("missing", "value", data)
+        with self.assertRaisesRegex(KeyError, "unknown"):
+            sinaplot("group", "value", data, hue="unknown")
+        for name, value in (
+            ("size", -1),
+            ("alpha", 1.1),
+            ("linewidth", -1),
+            ("bw_adjust", 0),
+            ("orient", "z"),
+            ("palette", []),
+            ("palette", {"b": "red"}),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                sinaplot("group", "value", data, **{name: value})
         with self.assertRaisesRegex(ValueError, "No finite observations"):
             sinaplot("group", "value", pd.DataFrame({"group": ["a"], "value": [np.inf]}))
 

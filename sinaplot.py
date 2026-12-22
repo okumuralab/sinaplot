@@ -8,11 +8,14 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.cbook import normalize_kwargs
+from matplotlib.collections import PathCollection
+from matplotlib.colors import Colormap, ListedColormap, to_rgba
 from scipy.integrate import trapezoid
 from scipy.stats import gaussian_kde
 
 __all__ = ["sinaplot"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 
 def sinaplot(
@@ -32,10 +35,19 @@ def sinaplot(
     bw_method: str | float | None = None,
     violin_kws: Mapping[str, Any] | None = None,
     scatter_kws: Mapping[str, Any] | None = None,
+    *,
+    size: float | None = None,
+    alpha: float | None = None,
+    edgecolor: Any = None,
+    linewidth: float | None = None,
+    orient: str | None = None,
+    bw_adjust: float = 1,
+    hue: str | None = None,
+    palette: str | Colormap | Sequence[Any] | Mapping[Any, Any] | None = None,
 ):
     """Draw a SinaPlot.
 
-    A SinaPlot places every observation at a horizontal offset determined by
+    A SinaPlot places every observation at a category-axis offset determined by
     its group's kernel density.  When ``violin=True``, the same density is
     drawn behind the points.  Violin areas are proportional to group sample
     sizes.
@@ -43,14 +55,16 @@ def sinaplot(
     Parameters
     ----------
     x, y
-        Names of the categorical and numerical columns in ``data``.
+        Column names in ``data``. If only ``x`` is numeric, the plot is
+        horizontal. Otherwise ``y`` supplies the numerical values, unless
+        overridden by ``orient``.
     data
         A pandas DataFrame or another table supporting column access,
         ``dropna``, and boolean row selection.
     violin
         Draw the density envelope behind the observations.
     max_width
-        Maximum full width of a group, in x-axis category units.
+        Maximum full width of a group, in category-axis units.
     title
         Optional axes title.
     show_grid
@@ -63,7 +77,7 @@ def sinaplot(
         ``"random"`` samples offsets uniformly inside the density envelope.
         ``"even"`` iteratively spreads nearby observations in display space.
     point_size
-        Default marker area passed to ``Axes.scatter``.
+        Default marker area in points squared, passed to ``Axes.scatter``.
     order
         Explicit category order. By default, ordered pandas categoricals keep
         their declared order; other values keep their order of appearance.
@@ -73,8 +87,27 @@ def sinaplot(
     bw_method
         Bandwidth method passed to :class:`scipy.stats.gaussian_kde`.
     violin_kws, scatter_kws
-        Additional keyword arguments passed to ``Axes.fill_betweenx`` and
-        ``Axes.scatter``. Values here override the corresponding defaults.
+        Additional keyword arguments passed to ``Axes.fill_betweenx``
+        (``Axes.fill_between`` for horizontal plots) and ``Axes.scatter``.
+        Values here override the corresponding defaults.
+    size
+        Marker size in points. Overrides ``point_size`` with ``size ** 2``.
+    alpha, edgecolor, linewidth
+        Marker opacity, edge color and edge width in points. These do not
+        change the violin. Explicit ``scatter_kws`` take precedence.
+    orient
+        ``"v"`` or ``"x"`` groups on x; ``"h"`` or ``"y"`` groups on y.
+        The default is to infer the orientation from the column types.
+    bw_adjust
+        Positive multiplier for the bandwidth selected by ``bw_method``.
+    hue
+        Column whose levels determine point colors and legend entries.
+        Rows missing this column's value are omitted. Density and jitter
+        are computed jointly across levels within each category.
+    palette
+        Matplotlib colormap name or object, sequence of colors, or mapping
+        from levels to colors. Without ``hue``, color both points and
+        violins by category. With ``hue``, only the points are recolored.
 
     Returns
     -------
@@ -85,36 +118,52 @@ def sinaplot(
     -----
     Rows with a missing category or a missing/non-finite numerical value are
     omitted. A group with fewer than two distinct values cannot have a KDE;
-    it is shown as a horizontal line when ``violin=True``.
+    it is shown as a line parallel to the category axis when ``violin=True``.
     """
-    if not isinstance(max_width, Real) or not np.isfinite(max_width):
-        raise TypeError("max_width must be a finite number")
-    if max_width <= 0:
-        raise ValueError("max_width must be positive")
+    for name, value in (("max_width", max_width), ("bw_adjust", bw_adjust)):
+        _check_finite(name, value)
+        if value <= 0:
+            raise ValueError(f"{name} must be positive")
     if jitter_method not in {"even", "random"}:
         raise ValueError("jitter_method must be 'even' or 'random'")
-    if not isinstance(point_size, Real) or not np.isfinite(point_size):
-        raise TypeError("point_size must be a finite number")
-    if point_size < 0:
-        raise ValueError("point_size must be non-negative")
+    for name, value in (("point_size", point_size), ("size", size), ("linewidth", linewidth)):
+        if value is None and name != "point_size":
+            continue
+        _check_finite(name, value)
+        if value < 0:
+            raise ValueError(f"{name} must be non-negative")
+    if alpha is not None:
+        _check_finite("alpha", alpha)
+        if not 0 <= alpha <= 1:
+            raise ValueError("alpha must be between 0 and 1")
+    if orient not in (None, "v", "h", "x", "y"):
+        raise ValueError("orient must be 'v', 'h', 'x', 'y', or None")
 
-    missing_columns = [column for column in (x, y) if column not in data]
+    columns = [x, y]
+    if hue is not None and hue not in columns:
+        columns.append(hue)
+    missing_columns = [column for column in columns if column not in data]
     if missing_columns:
         names = ", ".join(repr(column) for column in missing_columns)
         raise KeyError(f"Column(s) not found in data: {names}")
 
-    plot_data = data.dropna(subset=[x, y]).copy()
+    plot_data = data.dropna(subset=columns).copy()
+    if orient is None:
+        horizontal = plot_data[x].dtype.kind in "iuf" and plot_data[y].dtype.kind not in "iuf"
+    else:
+        horizontal = orient in ("h", "y")
+    category_col, value_col = (y, x) if horizontal else (x, y)
     try:
-        numerical_values = np.asarray(plot_data[y], dtype=float)
+        numerical_values = np.asarray(plot_data[value_col], dtype=float)
     except (TypeError, ValueError) as error:
-        raise TypeError(f"Column {y!r} must contain numerical values") from error
+        raise TypeError(f"Column {value_col!r} must contain numerical values") from error
     finite = np.isfinite(numerical_values)
     plot_data = plot_data.loc[finite].copy()
-    plot_data[y] = numerical_values[finite]
+    plot_data[value_col] = numerical_values[finite]
     if len(plot_data) == 0:
         raise ValueError("No finite observations remain after filtering")
 
-    categories = _category_order(plot_data[x], order)
+    categories = _category_order(plot_data[category_col], order)
     if not categories:
         raise ValueError("No categories are available to plot")
 
@@ -124,29 +173,39 @@ def sinaplot(
     if color is None:
         color = plt.rcParams["axes.prop_cycle"].by_key()["color"][0]
 
-    values_by_category = {
-        category: plot_data.loc[plot_data[x] == category, y].to_numpy(dtype=float)
-        for category in categories
-    }
+    values_by_category = {}
+    hues_by_category = {}
+    for category in categories:
+        mask = plot_data[category_col] == category
+        values_by_category[category] = plot_data.loc[mask, value_col].to_numpy(dtype=float)
+        if hue is not None:
+            hues_by_category[category] = list(plot_data.loc[mask, hue])
     if not any(len(values) for values in values_by_category.values()):
         raise ValueError("The requested order contains no observed categories")
 
-    density_data: dict[Any, tuple[Any, np.ndarray, np.ndarray, float]] = {}
+    category_colors = {}
+    if hue is not None:
+        observed = plot_data.loc[plot_data[category_col].isin(categories), hue]
+        hue_colors = _palette_colors(_category_order(observed, None), palette)
+    elif palette is not None:
+        category_colors = _palette_colors(categories, palette)
+
+    density_data: dict[Any, tuple[np.ndarray, np.ndarray]] = {}
     density_max = 0.0
     for category, values in values_by_category.items():
         kde = _make_kde(values, bw_method)
         if kde is None:
             continue
+        if bw_adjust != 1:
+            kde.set_bandwidth(kde.factor * bw_adjust)
         grid = np.unique(np.concatenate([np.linspace(values.min(), values.max(), 256), values]))
         grid_density = np.asarray(kde(grid), dtype=float)
         integral = float(trapezoid(grid_density, grid))
         if not np.isfinite(integral) or integral <= 0:
             continue
         grid_density /= integral
-        value_density = np.asarray(kde(values), dtype=float) / integral
-        weighted_max = len(values) * max(float(grid_density.max()), float(value_density.max()))
-        density_max = max(density_max, weighted_max)
-        density_data[category] = (kde, grid, grid_density, integral)
+        density_max = max(density_max, len(values) * float(grid_density.max()))
+        density_data[category] = (grid, grid_density)
 
     half_width = max_width / 2
     fallback_max_n = max(
@@ -158,22 +217,42 @@ def sinaplot(
         default=1,
     )
 
-    ax.set_xlim(-0.5, len(categories) - 0.5)
-    all_values = np.concatenate([values for values in values_by_category.values() if len(values)])
-    if ax.get_autoscaley_on():
-        y_min, y_max = float(np.min(all_values)), float(np.max(all_values))
-        y_span = y_max - y_min
-        y_margin = (
-            (0.5 if y_min == 0 else max(abs(y_min) * 0.05, np.finfo(float).eps))
-            if y_span == 0
-            else y_span * 0.05
-        )
-        ax.set_ylim(y_min - y_margin, y_max + y_margin)
+    if horizontal:
+        ax.set_ylim(len(categories) - 0.5, -0.5)
+        set_ticks, set_limits = ax.set_yticks, ax.set_xlim
+        autoscale = ax.get_autoscalex_on()
+        fill, lines = ax.fill_between, ax.vlines
+    else:
+        ax.set_xlim(-0.5, len(categories) - 0.5)
+        set_ticks, set_limits = ax.set_xticks, ax.set_ylim
+        autoscale = ax.get_autoscaley_on()
+        fill, lines = ax.fill_betweenx, ax.hlines
 
-    violin_options = {"color": color, "alpha": 0.3, "zorder": 1}
+    if autoscale:
+        all_values = np.concatenate(list(values_by_category.values()))
+        low, high = float(np.min(all_values)), float(np.max(all_values))
+        margin = (
+            (0.5 if low == 0 else max(abs(low) * 0.05, np.finfo(float).eps))
+            if high == low
+            else (high - low) * 0.05
+        )
+        set_limits(low - margin, high + margin)
+
+    violin_options = {"alpha": 0.3, "zorder": 1}
     violin_options.update(dict(violin_kws or {}))
-    scatter_options = {"color": color, "s": point_size, "zorder": 3}
-    scatter_options.update(dict(scatter_kws or {}))
+    scatter_options = {"s": point_size if size is None else float(size) ** 2, "zorder": 3}
+    if alpha is not None:
+        scatter_options["alpha"] = alpha
+    if edgecolor is not None:
+        scatter_options["edgecolor"] = edgecolor
+    if linewidth is not None:
+        scatter_options["linewidth"] = linewidth
+    scatter_options.update(normalize_kwargs(dict(scatter_kws or {}), PathCollection))
+    if hue is not None and {"color", "c", "facecolor"}.intersection(scatter_options):
+        raise ValueError("With hue, use palette instead of point colors in scatter_kws")
+
+    def coordinates(positions: np.ndarray, values: np.ndarray):
+        return (values, positions) if horizontal else (positions, values)
 
     def random_jitter(widths: np.ndarray) -> np.ndarray:
         return rng.uniform(-widths, widths)
@@ -191,24 +270,22 @@ def sinaplot(
         if n < 2:
             return jitter
 
-        x0_pixel = ax.transData.transform((category_index, values[0]))[0]
-        x1_pixel = ax.transData.transform((category_index + 1, values[0]))[0]
-        x_pixels_per_data = x1_pixel - x0_pixel
-        y_pixels = ax.transData.transform(np.column_stack([np.full(n, category_index), values]))[
-            :, 1
-        ]
-        pixel_softening = max(float(np.sqrt(point_size)) * 0.6, 1.0)
+        pixels_per_category = (ax.bbox.height if horizontal else ax.bbox.width) / len(categories)
+        xy = np.column_stack(coordinates(np.full(n, category_index), values))
+        value_pixels = ax.transData.transform(xy)[:, 0 if horizontal else 1]
+        # Scatter areas are in points squared; display distances are in pixels.
+        areas = scatter_options["s"]
+        if areas is None:
+            areas = plt.rcParams["lines.markersize"] ** 2
+        softening_pt = np.maximum(0.6 * np.sqrt(np.ravel(areas)), 1.0)
+        softening_px2 = (softening_pt * (ax.figure.dpi / 72)) ** 2
 
-        dy = y_pixels[:, None] - y_pixels[None, :]
-        dy_sq = dy * dy + pixel_softening * pixel_softening
-        np.fill_diagonal(dy_sq, np.inf)
-
-        def candidate_scores(i: int, candidates: np.ndarray) -> np.ndarray:
-            dx = (candidates[:, None] - jitter) * x_pixels_per_data
-            distance2 = dx * dx + dy_sq[i]
+        def candidate_scores(i: int, candidates: np.ndarray, value_dist2: np.ndarray) -> np.ndarray:
+            offsets = (candidates[:, None] - jitter) * pixels_per_category
+            distance2 = offsets * offsets + value_dist2
             repulsion = np.sum(1 / distance2, axis=1)
-            relative_x = np.abs(candidates) / widths[i]
-            wall_penalty = 0.5 * np.median(repulsion) * relative_x**4
+            relative_offset = np.abs(candidates) / widths[i]
+            wall_penalty = 0.5 * np.median(repulsion) * relative_offset**4
             return repulsion + wall_penalty
 
         for _ in range(iterations):
@@ -216,63 +293,128 @@ def sinaplot(
                 if widths[i] <= 0:
                     jitter[i] = 0
                     continue
+                # Only this row of distances is needed for all refinements of point i.
+                delta = value_pixels[i] - value_pixels
+                value_dist2 = delta * delta + softening_px2
+                value_dist2[i] = np.inf
                 candidates = np.linspace(-widths[i], widths[i], candidate_count)
                 candidates = np.unique(np.r_[candidates, jitter[i], 0.0])
                 for _ in range(2):
-                    scores = candidate_scores(i, candidates)
+                    scores = candidate_scores(i, candidates, value_dist2)
                     best = candidates[np.argmin(scores)]
                     step = candidates[1] - candidates[0] if len(candidates) > 1 else widths[i]
                     lo = max(-widths[i], best - step)
                     hi = min(widths[i], best + step)
                     candidates = np.linspace(lo, hi, 11)
-                jitter[i] = candidates[np.argmin(candidate_scores(i, candidates))]
+                scores = candidate_scores(i, candidates, value_dist2)
+                jitter[i] = candidates[np.argmin(scores)]
         return jitter
 
+    legend_handles = {}
     for index, category in enumerate(categories):
         values = values_by_category[category]
         n = len(values)
         if n == 0:
             continue
 
+        group_color = category_colors.get(category, color)
+        envelope = {"color": group_color, **violin_options}
         details = density_data.get(category)
         if details is None or density_max == 0:
             widths = np.full(n, half_width * n / fallback_max_n)
             if violin:
-                line_options = dict(violin_options)
-                line_options.setdefault("linewidth", 2)
-                ax.hlines(
+                envelope.setdefault("linewidth", 2)
+                lines(
                     values[0],
                     index - widths[0],
                     index + widths[0],
-                    **line_options,
+                    **envelope,
                 )
         else:
-            kde, grid, grid_density, integral = details
+            grid, grid_density = details
             scaled_density = n * grid_density / density_max * half_width
             if violin:
-                ax.fill_betweenx(
+                fill(
                     grid,
                     index - scaled_density,
                     index + scaled_density,
-                    **violin_options,
+                    **envelope,
                 )
-            widths = n * np.asarray(kde(values), dtype=float) / integral
-            widths = np.minimum(widths / density_max * half_width, half_width)
+            # The sorted grid includes every observation, including tied values.
+            widths = scaled_density[np.searchsorted(grid, values)]
 
         jitter = (
             random_jitter(widths)
             if jitter_method == "random"
             else even_jitter(values, widths, index)
         )
-        ax.scatter(index + jitter, values, **scatter_options)
+        point_colors = group_color
+        if hue is not None:
+            levels = hues_by_category[category]
+            point_colors = [hue_colors[level] for level in levels]
+        options = {"color": point_colors, **scatter_options}
+        points = ax.scatter(*coordinates(index + jitter, values), **options)
+        if hue is not None:
+            for i, level in enumerate(levels):
+                if level not in legend_handles:
+                    legend_handles[level] = _legend_marker(points, i, level)
 
-    ax.set_xticks(range(len(categories)), labels=categories)
+    if hue is not None:
+        handles, _ = ax.get_legend_handles_labels()
+        handles.extend(legend_handles[level] for level in hue_colors)
+        ax.legend(handles=handles, title=hue)
+    set_ticks(range(len(categories)), labels=categories)
     ax.set_xlabel(x)
     ax.set_ylabel(y)
     if title is not None:
         ax.set_title(title)
     ax.grid(show_grid)
     return ax
+
+
+def _check_finite(name: str, value: Any) -> None:
+    if not isinstance(value, Real) or not np.isfinite(value):
+        raise TypeError(f"{name} must be a finite number")
+
+
+def _legend_marker(points: PathCollection, index: int, level: Any) -> PathCollection:
+    """Copy the style of one point without adding any points to the axes."""
+
+    def sample(values):
+        return [values[index % len(values)]] if len(values) else []
+
+    return PathCollection(
+        points.get_paths(),
+        transform=points.get_transform(),
+        sizes=sample(points.get_sizes()),
+        facecolors=sample(points.get_facecolors()),
+        edgecolors=sample(points.get_edgecolors()),
+        linewidths=sample(points.get_linewidths()),
+        label=str(level),
+    )
+
+
+def _palette_colors(levels: list[Any], palette: Any) -> dict[Any, Any]:
+    """Assign one stable color to each level across all groups."""
+    if isinstance(palette, Mapping):
+        missing = [level for level in levels if level not in palette]
+        if missing:
+            raise ValueError(f"palette is missing colors for {missing!r}")
+        return {level: to_rgba(palette[level]) for level in levels}
+    if palette is None:
+        palette = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    if isinstance(palette, str):
+        palette = plt.get_cmap(palette)
+    if isinstance(palette, Colormap):
+        # Use discrete colors in order (e.g. Set1); sample gradients away from the ends.
+        if isinstance(palette, ListedColormap) and palette.N < 256:
+            palette = palette.colors
+        else:
+            palette = palette(np.linspace(0, 1, len(levels) + 2)[1:-1])
+    colors = [to_rgba(c) for c in palette]
+    if not colors:
+        raise ValueError("palette must contain at least one color")
+    return {level: colors[i % len(colors)] for i, level in enumerate(levels)}
 
 
 def _category_order(values: Any, order: Sequence[Any] | None) -> list[Any]:

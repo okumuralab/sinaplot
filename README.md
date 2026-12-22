@@ -17,7 +17,7 @@ truthful:
 - `jitter_method="even"` spreads nearby points in display space, reducing
   overlap and producing a more even visual density.
 
-![Example SinaPlot](https://raw.githubusercontent.com/okumuralab/sinaplot/main/docs/example.png)
+![Vertical and horizontal SinaPlots of penguin body mass by species](https://raw.githubusercontent.com/okumuralab/sinaplot/main/docs/example.png)
 
 ## Installation
 
@@ -29,54 +29,74 @@ Python 3.10 or later is required.
 
 ## Quick start
 
+The examples use Seaborn only to load the penguins dataset. Install it with
+`pip install seaborn` if needed. The first load requires internet access.
+
 ```python
 import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
-
+import seaborn as sns
 from sinaplot import sinaplot
 
-rng = np.random.default_rng(7)
-data = pd.DataFrame(
-    {
-        "condition": np.repeat(["Control", "Treatment A", "Treatment B"], [50, 90, 130]),
-        "response": np.concatenate(
-            [
-                rng.normal(0.0, 0.8, 50),
-                rng.normal(0.7, 1.0, 90),
-                np.r_[rng.normal(-0.2, 0.45, 65), rng.normal(1.7, 0.55, 65)],
-            ]
-        ),
-    }
-)
-
-fig, ax = plt.subplots(figsize=(7, 4.5))
-sinaplot(
-    x="condition",
-    y="response",
-    data=data,
-    jitter_method="even",
-    random_seed=42,
-    ax=ax,
-)
-fig.tight_layout()
+penguins = sns.load_dataset("penguins")
+sinaplot(x="species", y="body_mass_g", data=penguins, jitter_method="even")
 plt.show()
 ```
+
+Swap `x` and `y` for a horizontal plot:
+
+```python
+plt.figure()
+sinaplot(x="body_mass_g", y="species", data=penguins, jitter_method="even")
+plt.show()
+```
+
+When only `x` is numeric, categories run from top to bottom on the y-axis.
+If both columns are numeric, `x` is treated as the category as before.
+Use `orient="h"` to put numeric group labels on the y-axis instead.
+
+### Color points by another variable
+
+Use `hue` to distinguish groups of points within each violin. The following
+example colors penguins by sex but estimates a single density per species:
+
+```python
+plt.figure()
+sinaplot(
+    x="species", y="body_mass_g", data=penguins,
+    hue="sex", palette="Set1", color="0.6",
+    size=4, alpha=0.8, edgecolor="white", linewidth=0.3,
+    bw_adjust=0.8, jitter_method="even", random_seed=42,
+)
+plt.show()
+```
+
+![Penguin body mass by species, colored by sex](https://raw.githubusercontent.com/okumuralab/sinaplot/main/docs/hue.png)
+
+Each distinct `hue` value gets a color and a legend entry. Ordered pandas
+categoricals keep their order; otherwise colors follow the first appearance
+of each level. To fix the colors independently of row order, pass a mapping
+such as `palette={"Male": "tab:blue", "Female": "tab:orange"}`.
+Without `hue`, a palette colors both points and violins by category.
+Palette names refer to Matplotlib colormaps, not Seaborn-specific palettes.
+
+### Matplotlib customization
 
 `sinaplot` returns the Matplotlib `Axes`, so normal Matplotlib customization
 continues to work:
 
 ```python
+plt.figure()
 ax = sinaplot(
-    "condition",
-    "response",
-    data,
-    order=["Treatment B", "Treatment A", "Control"],
+    "species",
+    "body_mass_g",
+    penguins,
+    order=["Gentoo", "Chinstrap", "Adelie"],
     color="tab:purple",
     violin_kws={"alpha": 0.2},
     scatter_kws={"edgecolor": "white", "linewidth": 0.3},
 )
-ax.set_title("Response by condition")
+ax.set_title("Penguin body mass by species")
+plt.show()
 ```
 
 ## Main options
@@ -85,29 +105,46 @@ ax.set_title("Response by condition")
 | --- | --- |
 | `violin=True` | Draw the sample-size-scaled density envelope. |
 | `max_width=0.8` | Set the maximum full width in category-axis units. |
+| `point_size=10` | Set the marker area in points squared. |
+| `size=None` | Set marker size in points, as in Seaborn's stripplot. `size=4` overrides `point_size` with 16. |
+| `alpha=None` | Set point opacity from 0 to 1, without changing the violin. |
+| `edgecolor=None`, `linewidth=None` | Set the marker edge color and width in points. Use `linewidth=0` for no outline. |
+| `orient=None` | Infer the orientation, or group on x (`"v"`, `"x"`) or y (`"h"`, `"y"`). |
+| `hue=None` | Color points by a column without splitting the violin or jitter calculation. |
+| `palette=None` | Pass a Matplotlib colormap name or object, a sequence of colors, or a level-to-color mapping. |
 | `jitter_method="random"` | Randomly place points inside the envelope. |
 | `jitter_method="even"` | Iteratively spread nearby points to reduce overlap. |
 | `random_seed=None` | Make either placement method reproducible. |
 | `order=None` | Set an explicit category order. Ordered pandas categoricals are respected automatically. |
 | `bw_method=None` | Pass a KDE bandwidth method to SciPy. |
+| `bw_adjust=1` | Multiply the selected bandwidth by a positive factor. For example, `0.5` halves it. |
 | `violin_kws`, `scatter_kws` | Pass styling options to Matplotlib. |
 
-Rows with missing categories or missing/non-finite numerical values are
-omitted. Groups with fewer than two distinct values cannot have a kernel
-density estimate and are represented by a horizontal line.
+Explicit `scatter_kws` override the marker size, opacity and edge options.
+With `hue`, use `palette` for point colors and `color` for the violin.
+
+Rows with missing categories, missing hue values (when used), or non-finite
+or missing numerical values are omitted. Groups with fewer than two distinct
+values cannot have a kernel density estimate and are represented by a line
+parallel to the category axis.
 
 ## How area scaling works
 
 For each group, the displayed kernel density is numerically normalized over
 the plotted range and then multiplied by the number of finite observations in
-that group. All groups use one common horizontal scale. Consequently, violin
+that group. All groups use one common width scale. Consequently, violin
 area is proportional to sample size, while the local width still represents
 density.
 
-The points are always constrained to the corresponding density envelope.
-With `jitter_method="even"`, an iterative repulsion calculation in display
-coordinates gives nearby points more uniform spacing. Set `random_seed` when
-you need exactly reproducible coordinates.
+The density grid includes every observed value, so a single KDE evaluation
+per group supplies both the violin outline and the width available to each
+point.
+
+With `jitter_method="even"`, nearby points repel each other in display
+coordinates. Marker sizes are converted from points to pixels using the
+figure DPI. For reproducible placement, set `random_seed` and keep the axes
+the same physical size. For a group of *n* observations, the calculation
+uses O(*n*) working memory and O(*n*²) time.
 
 ## Development
 
