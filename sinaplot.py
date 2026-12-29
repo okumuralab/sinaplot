@@ -12,10 +12,10 @@ from matplotlib.cbook import normalize_kwargs
 from matplotlib.collections import PathCollection
 from matplotlib.colors import Colormap, ListedColormap, to_rgba
 from scipy.integrate import trapezoid
-from scipy.stats import gaussian_kde
+from scipy.stats import gaussian_kde, t
 
 __all__ = ["sinaplot"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 
 def sinaplot(
@@ -29,7 +29,7 @@ def sinaplot(
     ax: Any = None,
     random_seed: int | None = None,
     jitter_method: str = "random",
-    point_size: float = 10,
+    point_size: float = 17,
     order: Sequence[Any] | None = None,
     color: Any = None,
     bw_method: str | float | None = None,
@@ -44,6 +44,8 @@ def sinaplot(
     bw_adjust: float = 1,
     hue: str | None = None,
     palette: str | Colormap | Sequence[Any] | Mapping[Any, Any] | None = None,
+    mean: bool = False,
+    ci: float | None = 0.95,
 ):
     """Draw a SinaPlot.
 
@@ -77,7 +79,8 @@ def sinaplot(
         ``"random"`` samples offsets uniformly inside the density envelope.
         ``"even"`` iteratively spreads nearby observations in display space.
     point_size
-        Default marker area in points squared, passed to ``Axes.scatter``.
+        Marker area in points squared, passed to ``Axes.scatter``. The
+        default draws a filled disk about 4.1 points across.
     order
         Explicit category order. By default, ordered pandas categoricals keep
         their declared order; other values keep their order of appearance.
@@ -92,9 +95,13 @@ def sinaplot(
         Values here override the corresponding defaults.
     size
         Marker size in points. Overrides ``point_size`` with ``size ** 2``.
-    alpha, edgecolor, linewidth
-        Marker opacity, edge color and edge width in points. These do not
-        change the violin. Explicit ``scatter_kws`` take precedence.
+    alpha
+        Point opacity. The violin uses 0.3 times this value whether or not
+        the mean is shown. With ``mean=True``, the default is 0.5. Settings in
+        ``scatter_kws`` and ``violin_kws`` override their respective defaults.
+    edgecolor, linewidth
+        Point edge color and edge width in points. By default the disks
+        have no outline.
     orient
         ``"v"`` or ``"x"`` groups on x; ``"h"`` or ``"y"`` groups on y.
         The default is to infer the orientation from the column types.
@@ -108,6 +115,13 @@ def sinaplot(
         Matplotlib colormap name or object, sequence of colors, or mapping
         from levels to colors. Without ``hue``, color both points and
         violins by category. With ``hue``, only the points are recolored.
+    mean
+        Mark the sample mean of each category with a short line parallel
+        to the interval caps, pooling all hue levels.
+    ci
+        Confidence level between 0 and 1 for the two-sided Student's t
+        interval when ``mean=True``. Use ``None`` for just the mean. A single
+        observation is always shown without an interval.
 
     Returns
     -------
@@ -138,6 +152,10 @@ def sinaplot(
             raise ValueError("alpha must be between 0 and 1")
     if orient not in (None, "v", "h", "x", "y"):
         raise ValueError("orient must be 'v', 'h', 'x', 'y', or None")
+    if ci is not None:
+        _check_finite("ci", ci)
+        if not 0 < ci < 1:
+            raise ValueError("ci must be strictly between 0 and 1")
 
     columns = [x, y]
     if hue is not None and hue not in columns:
@@ -228,9 +246,18 @@ def sinaplot(
         autoscale = ax.get_autoscaley_on()
         fill, lines = ax.fill_betweenx, ax.hlines
 
+    summaries = {}
+    if mean:
+        for category, values in values_by_category.items():
+            if len(values):
+                summaries[category] = _mean_interval(values, ci)
+
     if autoscale:
         all_values = np.concatenate(list(values_by_category.values()))
         low, high = float(np.min(all_values)), float(np.max(all_values))
+        for center, radius in summaries.values():
+            if radius is not None:
+                low, high = min(low, center - radius), max(high, center + radius)
         margin = (
             (0.5 if low == 0 else max(abs(low) * 0.05, np.finfo(float).eps))
             if high == low
@@ -238,20 +265,26 @@ def sinaplot(
         )
         set_limits(low - margin, high + margin)
 
+    if mean and alpha is None:
+        alpha = 0.5
     violin_options = {"alpha": 0.3, "zorder": 1}
-    violin_options.update(dict(violin_kws or {}))
     scatter_options = {"s": point_size if size is None else float(size) ** 2, "zorder": 3}
     if alpha is not None:
         scatter_options["alpha"] = alpha
+        violin_options["alpha"] *= alpha
+    violin_options.update(dict(violin_kws or {}))
     if edgecolor is not None:
         scatter_options["edgecolor"] = edgecolor
     if linewidth is not None:
         scatter_options["linewidth"] = linewidth
     scatter_options.update(normalize_kwargs(dict(scatter_kws or {}), PathCollection))
+    # Leave custom markers (including line-only markers such as "x") to Matplotlib.
+    if "edgecolor" not in scatter_options and "marker" not in scatter_options:
+        scatter_options.setdefault("linewidth", 0)
     if hue is not None and {"color", "c", "facecolor"}.intersection(scatter_options):
         raise ValueError("With hue, use palette instead of point colors in scatter_kws")
 
-    def coordinates(positions: np.ndarray, values: np.ndarray):
+    def coordinates(positions: np.ndarray | int, values: np.ndarray | float):
         return (values, positions) if horizontal else (positions, values)
 
     def random_jitter(widths: np.ndarray) -> np.ndarray:
@@ -354,6 +387,21 @@ def sinaplot(
             point_colors = [hue_colors[level] for level in levels]
         options = {"color": point_colors, **scatter_options}
         points = ax.scatter(*coordinates(index + jitter, values), **options)
+        if mean:
+            center, radius = summaries[category]
+            capsize = 4  # Matplotlib uses half the cap length in points.
+            ax.errorbar(
+                *coordinates(index, center),
+                xerr=radius if horizontal else None,
+                yerr=None if horizontal else radius,
+                fmt="|" if horizontal else "_",
+                color="black",
+                markersize=2 * capsize,
+                markeredgewidth=1.25,
+                elinewidth=1,
+                capsize=capsize,
+                zorder=4,
+            )
         if hue is not None:
             for i, level in enumerate(levels):
                 if level not in legend_handles:
@@ -370,6 +418,18 @@ def sinaplot(
         ax.set_title(title)
     ax.grid(show_grid)
     return ax
+
+
+def _mean_interval(values: np.ndarray, ci: float | None) -> tuple[float, float | None]:
+    """Return the mean and the half-width of its two-sided t interval."""
+    n = len(values)
+    if n == 1 or np.ptp(values) == 0:
+        return float(values[0]), None
+    center = float(np.mean(values))
+    if ci is None:
+        return center, None
+    critical = t.isf((1 - ci) / 2, df=n - 1)
+    return center, float(critical * np.std(values, ddof=1) / np.sqrt(n))
 
 
 def _check_finite(name: str, value: Any) -> None:

@@ -94,6 +94,24 @@ class SinaPlotTests(unittest.TestCase):
                 values = ax.collections[0].get_offsets()[:, 0 if horizontal else 1]
                 np.testing.assert_array_equal(values, [1, 3])
 
+    def test_borderless_disks_and_alpha_without_mean(self):
+        data = pd.DataFrame({"group": "a", "value": [1, 2, 3]})
+        ax = sinaplot("group", "value", data, alpha=0.5, color="tab:blue")
+        violin, points = ax.collections
+        self.assertEqual(violin.get_alpha(), 0.15)
+        np.testing.assert_allclose(points.get_facecolors(), [to_rgba("tab:blue", 0.5)])
+        np.testing.assert_array_equal(points.get_linewidths(), [0])
+        # Preserve the old disk's diameter including its 1 pt stroke.
+        np.testing.assert_allclose(np.sqrt(points.get_sizes()), [np.sqrt(10) + 1], atol=0.05)
+
+    def test_custom_marker_strokes(self):
+        data = pd.DataFrame({"group": "a", "value": [1, 2]})
+        for options in ({"edgecolor": "red"}, {"scatter_kws": {"marker": "x"}}):
+            with self.subTest(options=options):
+                _, ax = plt.subplots()
+                sinaplot("group", "value", data, ax=ax, **options)
+                self.assertGreater(ax.collections[-1].get_linewidths()[0], 0)
+
     def test_point_style_and_legacy_arguments(self):
         data = pd.DataFrame({"group": "a", "value": [1, 1, 2, 3, 5]})
         _, old = plt.subplots()
@@ -130,9 +148,10 @@ class SinaPlotTests(unittest.TestCase):
             edgecolor="red",
             linewidth=0.4,
         )
-        for ax in (old, new):
+        # A scatter-only alpha leaves the violin unchanged; top-level alpha scales both.
+        for ax, violin_alpha in ((old, 0.3), (new, 0.21)):
             violin, points = ax.collections
-            self.assertEqual(violin.get_alpha(), 0.3)
+            self.assertAlmostEqual(violin.get_alpha(), violin_alpha)
             np.testing.assert_array_equal(points.get_sizes(), [16])
             np.testing.assert_allclose(points.get_facecolors(), [to_rgba("blue", 0.7)])
             np.testing.assert_allclose(points.get_edgecolors(), [to_rgba("red", 0.7)])
@@ -359,6 +378,83 @@ class SinaPlotTests(unittest.TestCase):
         points = [item for item in ax.collections if isinstance(item, PathCollection)]
         self.assertEqual(sum(len(item.get_offsets()) for item in points), 3)
 
+    def test_mean_and_default_t_interval(self):
+        data = pd.DataFrame({"group": "a", "value": [1, np.nan, 3, np.inf]})
+        ax = sinaplot("group", "value", data, mean=True, violin=False)
+        (summary,) = ax.containers
+        marker, caps, bars = summary.lines
+        np.testing.assert_allclose(marker.get_xydata(), [[0, 2]])
+        self.assertEqual(marker.get_marker(), "_")
+        self.assertEqual(len(caps), 2)
+        for cap in caps:
+            self.assertEqual(marker.get_marker(), cap.get_marker())
+            self.assertEqual(marker.get_markersize(), cap.get_markersize())
+            self.assertEqual(marker.get_markeredgewidth(), cap.get_markeredgewidth())
+        # For [1, 3], SE = 1 and t with one degree of freedom is Cauchy.
+        radius = np.tan(0.95 * np.pi / 2)
+        np.testing.assert_allclose(bars[0].get_segments()[0], [[0, 2 - radius], [0, 2 + radius]])
+        low, high = ax.get_ylim()
+        self.assertLess(low, 2 - radius)
+        self.assertGreater(high, 2 + radius)
+        self.assertEqual(ax.collections[0].get_alpha(), 0.5)
+
+    def test_violin_and_point_opacity(self):
+        data = pd.DataFrame({"group": "a", "value": [1, 2, 3]})
+        for options, expected in (
+            ({}, (0.15, 0.5)),
+            ({"alpha": 0}, (0, 0)),
+            ({"alpha": 1}, (0.3, 1)),
+            ({"violin_kws": {"alpha": 0.3}}, (0.3, 0.5)),
+            ({"scatter_kws": {"alpha": 0.8}}, (0.15, 0.8)),
+        ):
+            with self.subTest(options=options):
+                _, ax = plt.subplots()
+                sinaplot("group", "value", data, ax=ax, mean=True, **options)
+                violin, points = ax.collections[:2]
+                self.assertEqual((violin.get_alpha(), points.get_alpha()), expected)
+
+    def test_horizontal_mean_with_custom_ci_and_hue(self):
+        data = pd.DataFrame({"group": "a", "value": [1, 3, 100], "kind": ["M", "F", None]})
+        _, ax = plt.subplots()
+        ax.set_xlim(0, 4)
+        sinaplot(
+            "value",
+            "group",
+            data,
+            ax=ax,
+            hue="kind",
+            order=["empty", "a"],
+            mean=True,
+            ci=0.5,
+            alpha=0.8,
+            jitter_method="even",
+        )
+        (summary,) = ax.containers
+        marker, caps, bars = summary.lines
+        np.testing.assert_allclose(marker.get_xydata(), [[2, 1]])
+        self.assertEqual(marker.get_marker(), "|")
+        self.assertEqual([cap.get_marker() for cap in caps], ["|", "|"])
+        np.testing.assert_allclose(bars[0].get_segments()[0], [[1, 1], [3, 1]])
+        self.assertEqual(ax.get_xlim(), (0, 4))
+        self.assertEqual(ax.collections[1].get_alpha(), 0.8)
+
+    def test_mean_without_interval(self):
+        data = pd.DataFrame({"group": ["a", "a", "a", "b"], "value": [0.1, 0.1, 0.1, 2]})
+        ax = sinaplot("group", "value", data, mean=True)
+        for i, value in enumerate([0.1, 2]):
+            marker, _, bars = ax.containers[i].lines
+            np.testing.assert_array_equal(marker.get_xydata(), [[i, value]])
+            self.assertFalse(bars)
+
+        _, ax = plt.subplots()
+        data = pd.DataFrame({"group": "a", "value": [1, 2, 6]})
+        sinaplot("group", "value", data, ax=ax, mean=True, ci=None, scatter_kws={"alpha": 1})
+        marker, _, bars = ax.containers[0].lines
+        np.testing.assert_allclose(marker.get_xydata(), [[0, 3]])
+        self.assertEqual(marker.get_marker(), "_")
+        self.assertFalse(bars)
+        self.assertEqual(ax.collections[1].get_alpha(), 1)
+
     def test_invalid_inputs(self):
         data = pd.DataFrame({"group": ["a"], "value": [1.0]})
         with self.assertRaisesRegex(ValueError, "max_width"):
@@ -370,6 +466,9 @@ class SinaPlotTests(unittest.TestCase):
         with self.assertRaisesRegex(KeyError, "unknown"):
             sinaplot("group", "value", data, hue="unknown")
         for name, value in (
+            ("ci", 0),
+            ("ci", 1),
+            ("ci", 95),
             ("size", -1),
             ("alpha", 1.1),
             ("linewidth", -1),

@@ -54,6 +54,39 @@ When only `x` is numeric, categories run from top to bottom on the y-axis.
 If both columns are numeric, `x` is treated as the category as before.
 Use `orient="h"` to put numeric group labels on the y-axis instead.
 
+### Point and violin opacity
+
+By default, observations are filled disks without outlines. Use `alpha` to
+adjust both layers, whether or not you show the mean. For example,
+`alpha=0.5` gives the points an opacity of 0.5 and the violin an opacity
+of 0.15. To change only the points, use `scatter_kws={"alpha": 0.5}`.
+
+In 0.2.0, `alpha` affected only the points. To reproduce the old marker
+style, use `point_size=10, linewidth=1` and set the point opacity in
+`scatter_kws`.
+
+![Penguins with alpha set to 1 and 0.5](https://raw.githubusercontent.com/okumuralab/sinaplot/main/docs/point-alpha.png)
+
+### Show means and confidence intervals
+
+```python
+plt.figure()
+sinaplot(x="species", y="body_mass_g", data=penguins, jitter_method="even", mean=True)
+plt.show()
+```
+
+![Mean body mass and 95% confidence interval for each species](https://raw.githubusercontent.com/okumuralab/sinaplot/main/docs/mean-ci.png)
+
+The middle tick marks the sample mean. The outer ticks show a two-sided 95%
+confidence interval based on Student's t distribution with *n* − 1 degrees
+of freedom. Use `ci=0.90` for a 90% interval or `ci=None` for the mean
+alone. A single observation has no interval. For a constant group the
+interval collapses to the mean. With `hue`, the mean and interval use all
+plotted observations in the category, just like the violin.
+
+With `mean=True`, `alpha` defaults to 0.5. The mean and interval stay fully
+visible. To keep the violin at its original opacity, pass `violin_kws={"alpha": 0.3}`.
+
 ### Color points by another variable
 
 Use `hue` to distinguish groups of points within each violin. The following
@@ -62,10 +95,19 @@ example colors penguins by sex but estimates a single density per species:
 ```python
 plt.figure()
 sinaplot(
-    x="species", y="body_mass_g", data=penguins,
-    hue="sex", palette="Set1", color="0.6",
-    size=4, alpha=0.8, edgecolor="white", linewidth=0.3,
-    bw_adjust=0.8, jitter_method="even", random_seed=42,
+    x="species",
+    y="body_mass_g",
+    data=penguins,
+    hue="sex",
+    palette="Set1",
+    color="0.6",
+    size=4,
+    alpha=0.8,
+    edgecolor="white",
+    linewidth=0.3,
+    bw_adjust=0.8,
+    jitter_method="even",
+    random_seed=42,
 )
 plt.show()
 ```
@@ -104,11 +146,13 @@ plt.show()
 | Option | Meaning |
 | --- | --- |
 | `violin=True` | Draw the sample-size-scaled density envelope. |
+| `mean=False` | Overlay each category's mean and confidence interval. |
+| `ci=0.95` | Set the confidence level (strictly between 0 and 1) or omit the interval with `None`. |
 | `max_width=0.8` | Set the maximum full width in category-axis units. |
-| `point_size=10` | Set the marker area in points squared. |
+| `point_size=17` | Set the marker area in points squared. The default disk is about 4.1 points across. |
 | `size=None` | Set marker size in points, as in Seaborn's stripplot. `size=4` overrides `point_size` with 16. |
-| `alpha=None` | Set point opacity from 0 to 1, without changing the violin. |
-| `edgecolor=None`, `linewidth=None` | Set the marker edge color and width in points. Use `linewidth=0` for no outline. |
+| `alpha=None` | Set point opacity from 0 to 1. Violin opacity is `0.3 * alpha`. |
+| `edgecolor=None`, `linewidth=None` | Disks have no outline by default. Set an edge color or line width in points to add one. |
 | `orient=None` | Infer the orientation, or group on x (`"v"`, `"x"`) or y (`"h"`, `"y"`). |
 | `hue=None` | Color points by a column without splitting the violin or jitter calculation. |
 | `palette=None` | Pass a Matplotlib colormap name or object, a sequence of colors, or a level-to-color mapping. |

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sinaplot"
-version = "0.2.0"
+version = "0.3.0"
 description = "SinaPlot for pandas and Matplotlib, with sample-size-scaled violins"
 readme = "README.md"
 requires-python = ">=3.10"
